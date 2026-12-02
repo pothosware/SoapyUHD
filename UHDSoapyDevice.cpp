@@ -565,6 +565,7 @@ public:
         //the timeout covers the whole call, not each readStream()
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout);
         long timeoutUs = long(timeout*1e6);
+        bool samplesLost = false;
 
         while (total < nsamps_per_buff)
         {
@@ -580,6 +581,7 @@ public:
             if (ret < 0)
             {
                 md.error_code = rx_error_code(ret);
+                samplesLost = (ret != SOAPY_SDR_TIMEOUT);
                 break;
             }
             total += ret;
@@ -610,6 +612,7 @@ public:
             if ((flags & SOAPY_SDR_END_ABRUPT) != 0)
             {
                 md.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+                samplesLost = true;
                 break;
             }
 
@@ -639,6 +642,9 @@ public:
             //increment for the next call
             _nextTime += uhd::time_spec_t::from_ticks(total, _sampRate);
         }
+
+        //samples after this call were dropped: wait for the driver to provide a new time
+        if (samplesLost) _nextTimeValid = false;
 
         return total;
     }
