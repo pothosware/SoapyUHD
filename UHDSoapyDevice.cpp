@@ -871,9 +871,13 @@ uhd::tx_streamer::sptr UHDSoapyDevice::get_tx_stream(const uhd::stream_args_t &a
 
 bool UHDSoapyDevice::recv_async_msg(uhd::async_metadata_t &md, double timeout)
 {
-    auto stream = _tx_streamers[0].lock();
-    if (not stream) return false;
-    return stream->recv_async_msg(md, timeout);
+    //the device-level call names no channel: use the live TX streamer on the lowest channel
+    for (const auto &entry : _tx_streamers)
+    {
+        auto stream = entry.second.lock();
+        if (stream) return stream->recv_async_msg(md, timeout);
+    }
+    return false;
 }
 
 /***********************************************************************
