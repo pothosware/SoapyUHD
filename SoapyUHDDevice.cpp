@@ -793,9 +793,18 @@ public:
 
     SoapySDR::RangeList getSampleRateRange(const int dir, const size_t channel) const
     {
-        if (dir == SOAPY_SDR_TX) return metaRangeToRangeList(_dev->get_tx_rates(channel));
-        if (dir == SOAPY_SDR_RX) return metaRangeToRangeList(_dev->get_rx_rates(channel));
-        return SoapySDR::Device::getSampleRateRange(dir, channel);
+        if (dir != SOAPY_SDR_TX and dir != SOAPY_SDR_RX)
+        {
+            return SoapySDR::Device::getSampleRateRange(dir, channel);
+        }
+        const bool isTx = (dir == SOAPY_SDR_TX);
+        const uhd::meta_range_t dspRates =
+            isTx ? _dev->get_tx_rates(channel) : _dev->get_rx_rates(channel);
+        if (not this->_isAutoTickRate()) return metaRangeToRangeList(dspRates);
+
+        const size_t numChans = isTx ? _dev->get_tx_num_channels() : _dev->get_rx_num_channels();
+        return autoTickRateRange(
+            _dev->get_master_clock_rate_range(), dspRates, _dev->get_master_clock_rate(), numChans);
     }
 
     void setBandwidth(const int dir, const size_t channel, const double bw)
@@ -1052,6 +1061,14 @@ public:
     }
 
 private:
+
+    //true when the device re-picks its master clock for each requested rate (B2xx)
+    bool _isAutoTickRate(void) const
+    {
+        const std::string path = "/mboards/0/auto_tick_rate";
+        uhd::property_tree::sptr tree = _get_tree();
+        return tree->exists(path) and tree->access<bool>(path).get();
+    }
 
     uhd::property_tree::sptr _get_tree(void) const
     {
