@@ -18,6 +18,7 @@
 #include <uhd/version.hpp>
 #include <cctype>
 #include <iostream>
+#include <stdexcept>
 
 /***********************************************************************
  * Stream wrapper
@@ -630,32 +631,10 @@ public:
 
         if (args.count("OFFSET") != 0)
         {
-            tr = uhd::tune_request_t(frequency, std::stod(args.at("OFFSET")));
+            tr = uhd::tune_request_t(frequency, __parseFrequencyArg("OFFSET", args.at("OFFSET")));
         }
-        if (args.count("RF") != 0)
-        {
-            try
-            {
-                tr.rf_freq = std::stod(args.at("RF"));
-                tr.rf_freq_policy = uhd::tune_request_t::POLICY_MANUAL;
-            }
-            catch (...)
-            {
-                tr.rf_freq_policy = uhd::tune_request_t::POLICY_NONE;
-            }
-        }
-        if (args.count("BB") != 0)
-        {
-            try
-            {
-                tr.dsp_freq = std::stod(args.at("BB"));
-                tr.dsp_freq_policy = uhd::tune_request_t::POLICY_MANUAL;
-            }
-            catch (...)
-            {
-                tr.dsp_freq_policy = uhd::tune_request_t::POLICY_NONE;
-            }
-        }
+        __applyComponentArg(args, "RF", tr.rf_freq, tr.rf_freq_policy);
+        __applyComponentArg(args, "BB", tr.dsp_freq, tr.dsp_freq_policy);
         tr.args = kwargsToDict(args);
 
         if (dir == SOAPY_SDR_TX) _trCache[dir][channel] = _dev->set_tx_freq(tr, channel);
@@ -682,6 +661,40 @@ public:
 
         if (dir == SOAPY_SDR_TX) _trCache[dir][channel] = _dev->set_tx_freq(tr, channel);
         if (dir == SOAPY_SDR_RX) _trCache[dir][channel] = _dev->set_rx_freq(tr, channel);
+    }
+
+    static double __parseFrequencyArg(const std::string &key, const std::string &value)
+    {
+        const std::invalid_argument malformed(
+            "SoapyUHDDevice::setFrequency(): "+key+"=\""+value+"\" is not a frequency in Hz");
+        if (value.empty() or std::isspace(static_cast<unsigned char>(value.front()))) throw malformed;
+        size_t parsed = 0;
+        double freq = 0.0;
+        try
+        {
+            freq = std::stod(value, &parsed);
+        }
+        catch (const std::logic_error &)
+        {
+            throw malformed;
+        }
+        if (parsed != value.size()) throw malformed;
+        return freq;
+    }
+
+    //a component arg is a frequency in Hz to set it manually, or "IGNORE" to leave it alone
+    static void __applyComponentArg(const SoapySDR::Kwargs &args, const std::string &name,
+        double &freq, uhd::tune_request_t::policy_t &policy)
+    {
+        const auto it = args.find(name);
+        if (it == args.end()) return;
+        if (it->second == "IGNORE")
+        {
+            policy = uhd::tune_request_t::POLICY_NONE;
+            return;
+        }
+        freq = __parseFrequencyArg(name, it->second);
+        policy = uhd::tune_request_t::POLICY_MANUAL;
     }
 
     std::map<int, std::map<size_t, uhd::tune_result_t> > _trCache;
