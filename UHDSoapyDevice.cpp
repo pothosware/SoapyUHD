@@ -881,17 +881,16 @@ bool UHDSoapyDevice::recv_async_msg(uhd::async_metadata_t &md, double timeout)
  **********************************************************************/
 static void UHDSoapyLogger(const SoapySDR::LogLevel logLevel, const char *message)
 {
-    #define component "UHDSoapyDevice"
     switch(logLevel)
     {
     case SOAPY_SDR_FATAL:
-    case SOAPY_SDR_CRITICAL:  UHD_LOG_FATAL(component, message); break;
-    case SOAPY_SDR_ERROR:     UHD_LOG_FATAL(component, message); break;
-    case SOAPY_SDR_WARNING:   UHD_LOG_WARNING(component, message); break;
+    case SOAPY_SDR_CRITICAL:  UHD_LOG_FATAL(SOAPY_UHD_LOG_COMPONENT, message); break;
+    case SOAPY_SDR_ERROR:     UHD_LOG_ERROR(SOAPY_UHD_LOG_COMPONENT, message); break;
+    case SOAPY_SDR_WARNING:   UHD_LOG_WARNING(SOAPY_UHD_LOG_COMPONENT, message); break;
     case SOAPY_SDR_NOTICE:
-    case SOAPY_SDR_INFO:      UHD_LOG_INFO(component, message); break;
-    case SOAPY_SDR_DEBUG:
-    case SOAPY_SDR_TRACE:     UHD_LOG_TRACE(component, message); break;
+    case SOAPY_SDR_INFO:      UHD_LOG_INFO(SOAPY_UHD_LOG_COMPONENT, message); break;
+    case SOAPY_SDR_DEBUG:     UHD_LOG_DEBUG(SOAPY_UHD_LOG_COMPONENT, message); break;
+    case SOAPY_SDR_TRACE:     UHD_LOG_TRACE(SOAPY_UHD_LOG_COMPONENT, message); break;
     case SOAPY_SDR_SSI:       UHD_LOG_FASTPATH(message); break;
     }
 }

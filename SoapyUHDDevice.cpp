@@ -1076,6 +1076,9 @@ using UHDLoggingInfo = uhd::log::logging_info;
 
 static void SoapyUHDLogger(const UHDLoggingInfo &info)
 {
+    //messages that SoapySDR forwarded into UHD already went to SoapySDR's logger
+    if (info.component == SOAPY_UHD_LOG_COMPONENT) return;
+
     //build a log message formatted from the information
     std::string message;
 

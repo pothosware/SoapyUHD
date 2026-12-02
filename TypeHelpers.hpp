@@ -11,6 +11,9 @@
 
 #define SOAPY_UHD_NO_DEEPER "soapy_uhd_no_deeper"
 
+//UHD log component for messages forwarded from SoapySDR into UHD
+#define SOAPY_UHD_LOG_COMPONENT "UHDSoapyDevice"
+
 /***********************************************************************
  * Helpful type conversions
  **********************************************************************/
