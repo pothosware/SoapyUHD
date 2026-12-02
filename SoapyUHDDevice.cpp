@@ -1072,7 +1072,15 @@ private:
 /***********************************************************************
  * Register into logger
  **********************************************************************/
-static void SoapyUHDLogger(const uhd::log::logging_info &info)
+//UHD 4.11 moved the logger record to uhd::log::detail; the old type is only
+//accepted through a deprecated add_logger() overload that converts each message
+#if UHD_VERSION >= 4110000
+using UHDLoggingInfo = uhd::log::detail::logging_info;
+#else
+using UHDLoggingInfo = uhd::log::logging_info;
+#endif
+
+static void SoapyUHDLogger(const UHDLoggingInfo &info)
 {
     //build a log message formatted from the information
     std::string message;
