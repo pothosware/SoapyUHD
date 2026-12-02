@@ -763,6 +763,12 @@ public:
         size_t total = 0;
         const long long timeNs(md.time_spec.to_ticks(1e9));
 
+        //a zero-length send with end of burst terminates the burst
+        if (nsamps_per_buff == 0 and md.end_of_burst)
+        {
+            this->send_end_of_burst(md, timeNs, timeout);
+        }
+
         while (total < nsamps_per_buff)
         {
             int flags = 0;
@@ -784,6 +790,18 @@ public:
         }
 
         return total;
+    }
+
+    void send_end_of_burst(const uhd::tx_metadata_t &md, const long long timeNs, const double timeout)
+    {
+        int flags = SOAPY_SDR_END_BURST;
+        if (md.has_time_spec) flags |= SOAPY_SDR_HAS_TIME;
+        std::fill(_offsetBuffs.begin(), _offsetBuffs.end(), nullptr);
+        int ret = _device->writeStream(_stream, &(_offsetBuffs[0]), 0, flags, timeNs, long(timeout*1e6));
+        if (ret < 0 and ret != SOAPY_SDR_TIMEOUT)
+        {
+            throw std::runtime_error("UHDSoapyTxStream::send() end of burst = " + std::to_string(ret));
+        }
     }
 
     bool recv_async_msg(uhd::async_metadata_t &md, double timeout = 0.1) override
