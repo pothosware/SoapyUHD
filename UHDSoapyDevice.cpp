@@ -109,7 +109,7 @@ public:
         _device->setSampleRate(dir, chan, rate);
 
         //cache the sample rate for the streamer to use
-        _sampleRates[dir][chan] = _device->getSampleRate(dir, chan);
+        (*_sampleRates)[dir][chan] = _device->getSampleRate(dir, chan);
     }
 
     uhd::meta_range_t get_gain_range(const int dir, const size_t chan, const std::string &name)
@@ -155,7 +155,9 @@ public:
 
 private:
     std::shared_ptr<SoapySDR::Device> _device;
-    std::map<int, std::map<size_t, double>> _sampleRates;
+
+    //shared with rx streamers, which may outlive this object
+    std::shared_ptr<std::map<int, std::map<size_t, double>>> _sampleRates;
 
     //stash streamers to implement old-style issue stream cmd and async message
     std::map<size_t, std::weak_ptr<uhd::rx_streamer> > _rx_streamers;
@@ -188,7 +190,8 @@ static std::shared_ptr<SoapySDR::Device> makeSoapyDevice(const uhd::device_addr_
 }
 
 UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args):
-    _device(makeSoapyDevice(args))
+    _device(makeSoapyDevice(args)),
+    _sampleRates(std::make_shared<std::map<int, std::map<size_t, double>>>())
 {
 
     //optional frontend map args
@@ -528,9 +531,13 @@ static SoapySDR::Stream *make_stream(SoapySDR::Device *d, const int direction, c
 class UHDSoapyRxStream : public uhd::rx_streamer
 {
 public:
-    UHDSoapyRxStream(SoapySDR::Device *d, const uhd::stream_args_t &args, const double &sampRate):
+    UHDSoapyRxStream(
+        std::shared_ptr<SoapySDR::Device> d,
+        const uhd::stream_args_t &args,
+        std::shared_ptr<const double> sampRate
+    ):
         _device(d),
-        _stream(make_stream(d, SOAPY_SDR_RX, args)),
+        _stream(make_stream(d.get(), SOAPY_SDR_RX, args)),
         _nchan(std::max<size_t>(1, args.channels.size())),
         _elemSize(uhd::convert::get_bytes_per_item(args.cpu_format)),
         _nextTimeValid(false),
@@ -635,7 +642,8 @@ public:
         }
 
         //time interpolation support
-        if (_sampRate != 0.0 and _nextTimeValid)
+        const double sampRate = *_sampRate;
+        if (sampRate != 0.0 and _nextTimeValid)
         {
             //if the metadata does not have a time, use the incremented time
             if (not md.has_time_spec)
@@ -645,7 +653,7 @@ public:
             }
 
             //increment for the next call
-            _nextTime += uhd::time_spec_t::from_ticks(total, _sampRate);
+            _nextTime += uhd::time_spec_t::from_ticks(total, sampRate);
         }
 
         return total;
@@ -700,20 +708,22 @@ public:
     #endif
 
 private:
-    SoapySDR::Device *_device;
+    std::shared_ptr<SoapySDR::Device> _device;
     SoapySDR::Stream *_stream;
     const size_t _nchan;
     const size_t _elemSize;
     std::vector<void *> _offsetBuffs;
     bool _nextTimeValid;
     uhd::time_spec_t _nextTime;
-    const double &_sampRate;
+    std::shared_ptr<const double> _sampRate;
 };
 
 uhd::rx_streamer::sptr UHDSoapyDevice::get_rx_stream(const uhd::stream_args_t &args)
 {
     size_t ch = 0; if (not args.channels.empty()) ch = args.channels.front();
-    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device.get(), args, _sampleRates[SOAPY_SDR_RX][ch]));
+    //aliasing constructor: points at one cached rate, keeps the whole cache alive
+    std::shared_ptr<const double> sampRate(_sampleRates, &(*_sampleRates)[SOAPY_SDR_RX][ch]);
+    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device, args, sampRate));
     for(const size_t ch : args.channels) _rx_streamers[ch] = stream;
     if (args.channels.empty()) _rx_streamers[0] = stream;
     return stream;
@@ -725,10 +735,10 @@ uhd::rx_streamer::sptr UHDSoapyDevice::get_rx_stream(const uhd::stream_args_t &a
 class UHDSoapyTxStream : public uhd::tx_streamer
 {
 public:
-    UHDSoapyTxStream(SoapySDR::Device *d, const uhd::stream_args_t &args):
+    UHDSoapyTxStream(std::shared_ptr<SoapySDR::Device> d, const uhd::stream_args_t &args):
         _active(false),
         _device(d),
-        _stream(make_stream(d, SOAPY_SDR_TX, args)),
+        _stream(make_stream(d.get(), SOAPY_SDR_TX, args)),
         _nchan(std::max<size_t>(1, args.channels.size())),
         _elemSize(uhd::convert::get_bytes_per_item(args.cpu_format))
     {
@@ -859,7 +869,7 @@ public:
 
 private:
     bool _active;
-    SoapySDR::Device *_device;
+    std::shared_ptr<SoapySDR::Device> _device;
     SoapySDR::Stream *_stream;
     const size_t _nchan;
     const size_t _elemSize;
@@ -868,7 +878,7 @@ private:
 
 uhd::tx_streamer::sptr UHDSoapyDevice::get_tx_stream(const uhd::stream_args_t &args)
 {
-    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device.get(), args));
+    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device, args));
     for(const size_t ch : args.channels) _tx_streamers[ch] = stream;
     if (args.channels.empty()) _tx_streamers[0] = stream;
     return stream;
