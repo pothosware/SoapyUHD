@@ -16,6 +16,7 @@
 #include <uhd/usrp/multi_usrp.hpp>
 #include <uhd/property_tree.hpp>
 #include <uhd/version.hpp>
+#include <limits>
 #include <cctype>
 #include <iostream>
 
@@ -372,7 +373,8 @@ public:
         uhd::async_metadata_t md;
         if (not stream->recv_async_msg(md, timeoutUs/1e6)) return SOAPY_SDR_TIMEOUT;
 
-        chanMask = (1 << md.channel);
+        //a channel beyond the width of the mask cannot be reported
+        chanMask = (md.channel < std::numeric_limits<size_t>::digits) ? (size_t(1) << md.channel) : 0;
         flags = 0;
         if (md.has_time_spec) flags |= SOAPY_SDR_HAS_TIME;
         timeNs = md.time_spec.to_ticks(1e9);
