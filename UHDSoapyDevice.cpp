@@ -40,8 +40,6 @@ class UHDSoapyDevice : public uhd::device
 public:
     UHDSoapyDevice(const uhd::device_addr_t &args);
 
-    ~UHDSoapyDevice(void);
-
     uhd::rx_streamer::sptr get_rx_stream(const uhd::stream_args_t &args);
     uhd::tx_streamer::sptr get_tx_stream(const uhd::stream_args_t &args);
     bool recv_async_msg(uhd::async_metadata_t &, double);
@@ -156,7 +154,7 @@ public:
     }
 
 private:
-    SoapySDR::Device *_device;
+    std::shared_ptr<SoapySDR::Device> _device;
     std::map<int, std::map<size_t, double>> _sampleRates;
 
     //stash streamers to implement old-style issue stream cmd and async message
@@ -173,12 +171,25 @@ static std::mutex &suMutexMaker(void)
     return m;
 }
 
-UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args)
+static void unmakeSoapyDevice(SoapySDR::Device *device)
 {
+    std::lock_guard<std::mutex> l(suMutexMaker());
+    SoapySDR::Device::unmake(device);
+}
+
+static std::shared_ptr<SoapySDR::Device> makeSoapyDevice(const uhd::device_addr_t &args)
+{
+    SoapySDR::Device *device = nullptr;
     {
         std::lock_guard<std::mutex> l(suMutexMaker());
-        _device = SoapySDR::Device::make(dictToKwargs(args));
+        device = SoapySDR::Device::make(dictToKwargs(args));
     }
+    return std::shared_ptr<SoapySDR::Device>(device, &unmakeSoapyDevice);
+}
+
+UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args):
+    _device(makeSoapyDevice(args))
+{
 
     //optional frontend map args
     if (args.has_key("rx_map")) _device->setFrontendMapping(SOAPY_SDR_RX, args.get("rx_map"));
@@ -261,12 +272,6 @@ UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args)
 
     //setup channel and frontend hooks
     this->setupChannelHooks();
-}
-
-UHDSoapyDevice::~UHDSoapyDevice(void)
-{
-    std::lock_guard<std::mutex> l(suMutexMaker());
-    SoapySDR::Device::unmake(_device);
 }
 
 void UHDSoapyDevice::setupChannelHooks()
@@ -708,7 +713,7 @@ private:
 uhd::rx_streamer::sptr UHDSoapyDevice::get_rx_stream(const uhd::stream_args_t &args)
 {
     size_t ch = 0; if (not args.channels.empty()) ch = args.channels.front();
-    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device, args, _sampleRates[SOAPY_SDR_RX][ch]));
+    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device.get(), args, _sampleRates[SOAPY_SDR_RX][ch]));
     for(const size_t ch : args.channels) _rx_streamers[ch] = stream;
     if (args.channels.empty()) _rx_streamers[0] = stream;
     return stream;
@@ -863,7 +868,7 @@ private:
 
 uhd::tx_streamer::sptr UHDSoapyDevice::get_tx_stream(const uhd::stream_args_t &args)
 {
-    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device, args));
+    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device.get(), args));
     for(const size_t ch : args.channels) _tx_streamers[ch] = stream;
     if (args.channels.empty()) _tx_streamers[0] = stream;
     return stream;
