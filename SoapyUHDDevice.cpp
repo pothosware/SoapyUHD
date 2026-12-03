@@ -37,7 +37,8 @@ class SoapyUHDDevice : public SoapySDR::Device
 public:
     SoapyUHDDevice(uhd::usrp::multi_usrp::sptr dev, const SoapySDR::Kwargs &args):
         _dev(dev),
-        _type(args.at("type")),
+        //"type" comes from discovery; without it, report the Soapy driver name
+        _type((args.count("type") != 0) ? args.at("type") : "uhd"),
         _isNetworkDevice(args.count("addr") != 0)
     {
         if (args.count("rx_subdev") != 0) _dev->set_rx_subdev_spec(args.at("rx_subdev"));
