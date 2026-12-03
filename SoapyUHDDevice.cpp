@@ -945,16 +945,18 @@ public:
      ******************************************************************/
 
     /*!
-     * Helpful markup to set the ATRs and CTRL from the writeGPIO API.
+     * Helpful markup to access the ATRs and CTRL from the GPIO API.
      * dev->writeGPIO("BANKFOO:ATR_TX", 0xffff);
+     * dev->readGPIO("BANKFOO:ATR_TX");
+     * Without an attribute, defaultAttr is used.
      */
-    void __splitBankName(const std::string &name, std::string &bank, std::string &attr)
+    static void __splitBankName(const std::string &name, const std::string &defaultAttr, std::string &bank, std::string &attr)
     {
         const size_t sepPos = name.find(':');
         if (sepPos == std::string::npos)
         {
             bank = name;
-            attr = "OUT";
+            attr = defaultAttr;
             return;
         }
         bank = name.substr(0, sepPos);
@@ -968,19 +970,20 @@ public:
 
     void writeGPIO(const std::string &name, const unsigned value)
     {
-        std::string bank, attr; __splitBankName(name, bank, attr);
+        std::string bank, attr; __splitBankName(name, "OUT", bank, attr);
         _dev->set_gpio_attr(bank, attr, value);
     }
 
     void writeGPIO(const std::string &name, const unsigned value, const unsigned mask)
     {
-        std::string bank, attr; __splitBankName(name, bank, attr);
+        std::string bank, attr; __splitBankName(name, "OUT", bank, attr);
         _dev->set_gpio_attr(bank, attr, value, mask);
     }
 
-    unsigned readGPIO(const std::string &bank) const
+    unsigned readGPIO(const std::string &name) const
     {
-        return _dev->get_gpio_attr(bank, "READBACK");
+        std::string bank, attr; __splitBankName(name, "READBACK", bank, attr);
+        return _dev->get_gpio_attr(bank, attr);
     }
 
     void writeGPIODir(const std::string &bank, const unsigned dir)
