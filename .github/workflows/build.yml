@@ -19,7 +19,10 @@ jobs:
         run: port install SoapySDR py310-setuptools uhd-devel
         # Note: MacPorts uhd-devel depends on non-default boost181
       - name: Configure
-        run:  BOOST_ROOT=/opt/local/libexec/boost/1.81 cmake -B build
+        # MacPorts UHD public headers include <boost/config.hpp>, but its
+        # boost171 dependency lives in a non-default prefix; expose the
+        # include dir here instead of re-adding Boost to the project build.
+        run: BOOST_ROOT=/opt/local/libexec/boost/1.81 cmake -B build -DCMAKE_CXX_FLAGS="-I/opt/local/libexec/boost/1.81/include"
       - name: Build
         run: cmake --build build
       - name: Test
