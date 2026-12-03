@@ -359,8 +359,8 @@ public:
         int ret = stream->send(stream_buffs, numElems, md, timeoutUs/1e6);
 
         flags = 0;
-        //consider a return of 0 to be a complete timeout
-        if (ret == 0) return SOAPY_SDR_TIMEOUT;
+        //a return of 0 is a timeout, unless nothing was asked for (end of burst only)
+        if (ret == 0 and numElems != 0) return SOAPY_SDR_TIMEOUT;
         return ret;
     }
 
