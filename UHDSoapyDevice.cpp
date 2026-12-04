@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include <limits>
 #include <algorithm>
 #include <cctype>
 
@@ -800,9 +801,10 @@ public:
 
         //save the first channel found in the mask
         md.channel = 0;
-        for (size_t i = 0; i < _nchan; i++)
+        const size_t maskBits = std::numeric_limits<size_t>::digits;
+        for (size_t i = 0; i < std::min(_nchan, maskBits); i++)
         {
-            if ((chanMask & (1 << i)) == 0) continue;
+            if ((chanMask & (size_t(1) << i)) == 0) continue;
             md.channel = i;
             break;
         }
