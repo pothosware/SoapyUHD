@@ -7,6 +7,7 @@
 #include <uhd/types/device_addr.hpp>
 #include <uhd/types/ranges.hpp>
 #include <uhd/types/sensors.hpp>
+#include <cmath>
 #include <vector>
 
 #define SOAPY_UHD_NO_DEEPER "soapy_uhd_no_deeper"
@@ -89,6 +90,45 @@ static inline std::vector<double> metaRangeToNumericList(const uhd::meta_range_t
         //in these cases start == stop
         out.push_back(metaRange[i].start());
     }
+    return out;
+}
+
+/*!
+ * Sample-rate range of a device that re-picks its master clock rate for every
+ * requested sample rate (UHD "auto_tick_rate", used by the B2xx family).
+ *
+ * UHD's get_rx_rates()/get_tx_rates() only describe the rates reachable at the
+ * *current* master clock. Under auto_tick_rate the device instead picks
+ * mcr = rate * 2^k (the largest power of two keeping mcr <= mcrMax / numChans),
+ * then decimates by 2^k. A rate is reachable when that 2^k does not exceed the
+ * DSP's maximum decimation.
+ *
+ * Measured on a B206mini (mcrRange 0.22-61.44 MHz, max decimation 512):
+ * 61.44 MSps works, 62.5 kSps works, 31.25 kSps is coerced up to 62.5 kSps.
+ *
+ * \param mcrRange master clock rates the device supports
+ * \param dspRates rates reachable at currentMcr, from get_rx_rates()/get_tx_rates()
+ * \param currentMcr master clock rate that dspRates was computed for
+ * \param numChans number of channels sharing the master clock
+ * \return a single continuous range of reachable sample rates
+ */
+static inline SoapySDR::RangeList autoTickRateRange(
+    const uhd::meta_range_t &mcrRange,
+    const uhd::meta_range_t &dspRates,
+    const double currentMcr,
+    const size_t numChans)
+{
+    if (dspRates.start() <= 0.0 or numChans == 0) return metaRangeToRangeList(dspRates);
+
+    const double maxTick = mcrRange.stop() / numChans;
+    const double maxDecim = currentMcr / dspRates.start();
+
+    // Rates at or below maxTick / (2 * maxDecim) need decimation 2 * maxDecim and get
+    // coerced. UHD rounds the rate to whole Hz first, so start one Hz above that bound.
+    const double minRate = std::floor(maxTick / (2.0 * maxDecim)) + 1.0;
+
+    SoapySDR::RangeList out;
+    out.push_back(SoapySDR::Range(minRate, maxTick));
     return out;
 }
 
