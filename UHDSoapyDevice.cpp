@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <thread>
 
 //Report a positive gain step value for UHD's automatic distribution algorithm.
 //This prevents the gain group rounding algorithm from producing zero values.
@@ -798,6 +800,14 @@ public:
         long long timeNs = 0;
         int ret = _device->readStreamStatus(_stream, chanMask, flags, timeNs, long(timeout*1e6));
 
+        //no status from this driver: behave like a timeout so polling callers don't spin
+        if (ret == SOAPY_SDR_NOT_SUPPORTED)
+        {
+            std::this_thread::sleep_for(std::chrono::duration<double>(timeout));
+            return false;
+        }
+        if (ret == SOAPY_SDR_TIMEOUT) return false;
+
         //save the first channel found in the mask
         md.channel = 0;
         for (size_t i = 0; i < _nchan; i++)
@@ -811,35 +821,25 @@ public:
         md.has_time_spec = (flags & SOAPY_SDR_HAS_TIME) != 0;
         md.time_spec = uhd::time_spec_t::from_ticks(timeNs, 1e9);
 
-        //check flags
-        if ((flags & SOAPY_SDR_END_BURST) != 0)
-        {
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_BURST_ACK;
-        }
+        md.event_code = async_event_code(ret, flags);
+        return true;
+    }
 
-        //set event code based on ret
+    static uhd::async_metadata_t::event_code_t async_event_code(const int ret, const int flags)
+    {
         switch (ret)
         {
-        case SOAPY_SDR_TIMEOUT: return false;
-
-        case SOAPY_SDR_STREAM_ERROR:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR;
-            break;
-
-        case SOAPY_SDR_NOT_SUPPORTED:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_USER_PAYLOAD;
-            break;
-
-        case SOAPY_SDR_TIME_ERROR:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_TIME_ERROR;
-            break;
-
-        case SOAPY_SDR_UNDERFLOW:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_UNDERFLOW;
-            break;
+        case SOAPY_SDR_UNDERFLOW: return uhd::async_metadata_t::EVENT_CODE_UNDERFLOW;
+        case SOAPY_SDR_TIME_ERROR: return uhd::async_metadata_t::EVENT_CODE_TIME_ERROR;
         }
-
-        return true;
+        //stream error, corruption, and any other failure
+        if (ret < 0) return uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR;
+        if ((flags & SOAPY_SDR_END_BURST) != 0) return uhd::async_metadata_t::EVENT_CODE_BURST_ACK;
+#if UHD_VERSION >= 4090000
+        return uhd::async_metadata_t::EVENT_CODE_OK;
+#else
+        return uhd::async_metadata_t::EVENT_CODE_USER_PAYLOAD;
+#endif
     }
 
     #if UHD_VERSION >= 4080000
