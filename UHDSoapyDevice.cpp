@@ -26,6 +26,7 @@
 #include <mutex>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 
 //Report a positive gain step value for UHD's automatic distribution algorithm.
@@ -566,6 +567,11 @@ public:
         size_t total = 0;
         md.reset();
 
+        //the timeout covers the whole call, not each readStream()
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout);
+        long timeoutUs = long(timeout*1e6);
+        bool samplesLost = false;
+
         while (total < nsamps_per_buff)
         {
             int flags = 0;
@@ -573,32 +579,16 @@ public:
             long long timeNs = 0;
             size_t numElems = (nsamps_per_buff-total);
             for (size_t i = 0; i < _nchan; i++) _offsetBuffs[i] = ((char *)buffs[i]) + total*_elemSize;
-            int ret = _device->readStream(_stream, &(_offsetBuffs[0]), numElems, flags, timeNs, long(timeout*1e6));
+            int ret = _device->readStream(_stream, &(_offsetBuffs[0]), numElems, flags, timeNs, timeoutUs);
 
-            //deal with return error codes
-            switch (ret)
+            //samples already received are returned without an error
+            if (ret == SOAPY_SDR_TIMEOUT and total != 0) break;
+            if (ret < 0)
             {
-            case SOAPY_SDR_TIMEOUT:
-                md.error_code = uhd::rx_metadata_t::ERROR_CODE_TIMEOUT;
-                break;
-
-            case SOAPY_SDR_STREAM_ERROR:
-                md.error_code = uhd::rx_metadata_t::ERROR_CODE_BROKEN_CHAIN;
-                break;
-
-            case SOAPY_SDR_CORRUPTION:
-                md.error_code = uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET;
-                break;
-
-            case SOAPY_SDR_OVERFLOW:
-                md.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
-                break;
-
-            case SOAPY_SDR_TIME_ERROR:
-                md.error_code = uhd::rx_metadata_t::ERROR_CODE_LATE_COMMAND;
+                md.error_code = rx_error_code(ret);
+                samplesLost = (ret != SOAPY_SDR_TIMEOUT);
                 break;
             }
-            if (ret < 0) break;
             total += ret;
 
             //more fragments always over written by last recv
@@ -627,11 +617,21 @@ public:
             if ((flags & SOAPY_SDR_END_ABRUPT) != 0)
             {
                 md.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+                samplesLost = true;
                 break;
             }
 
             //one pkt mode, end loop
             if (one_packet) break;
+
+            //give the next readStream() only the time that is left
+            const double remaining = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0.0)
+            {
+                if (total == 0) md.error_code = uhd::rx_metadata_t::ERROR_CODE_TIMEOUT;
+                break;
+            }
+            timeoutUs = long(remaining*1e6);
         }
 
         //time interpolation support
@@ -648,7 +648,23 @@ public:
             _nextTime += uhd::time_spec_t::from_ticks(total, _sampRate);
         }
 
+        //samples after this call were dropped: wait for the driver to provide a new time
+        if (samplesLost) _nextTimeValid = false;
+
         return total;
+    }
+
+    static uhd::rx_metadata_t::error_code_t rx_error_code(const int ret)
+    {
+        switch (ret)
+        {
+        case SOAPY_SDR_TIMEOUT: return uhd::rx_metadata_t::ERROR_CODE_TIMEOUT;
+        case SOAPY_SDR_CORRUPTION: return uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET;
+        case SOAPY_SDR_OVERFLOW: return uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+        case SOAPY_SDR_TIME_ERROR: return uhd::rx_metadata_t::ERROR_CODE_LATE_COMMAND;
+        }
+        //stream error, not supported, and any other failure
+        return uhd::rx_metadata_t::ERROR_CODE_BROKEN_CHAIN;
     }
 
     void issue_stream_cmd(const uhd::stream_cmd_t &stream_cmd) override
