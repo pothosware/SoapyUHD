@@ -185,8 +185,60 @@ static void test_sensor_arginfo_round_trip_string()
     CHECK(s2.value == "active");
 }
 
+// Values below were measured on a B206mini (AD9361, max decimation 512).
+static const uhd::meta_range_t B2XX_MCR_RANGE(220e3, 61.44e6, 0.0);
+
+static void test_auto_tick_rate_range_single_channel()
+{
+    const uhd::meta_range_t ratesAt16M(31250.0, 16e6, 0.0);
+    const SoapySDR::RangeList out = autoTickRateRange(B2XX_MCR_RANGE, ratesAt16M, 16e6, 1);
+    CHECK(out.size() == 1);
+    CHECK_NEAR(out.front().maximum(), 61.44e6, 1.0);
+    // 60 kSps maps to decimation 1024 and is coerced; 62.5 kSps was verified working.
+    CHECK(out.front().minimum() > 60e3);
+    CHECK(out.front().minimum() <= 62.5e3);
+}
+
+static void test_auto_tick_rate_range_independent_of_current_mcr()
+{
+    const uhd::meta_range_t ratesAt16M(31250.0, 16e6, 0.0);
+    const uhd::meta_range_t ratesAt61M(120e3, 61.44e6, 0.0);
+    const SoapySDR::RangeList a = autoTickRateRange(B2XX_MCR_RANGE, ratesAt16M, 16e6, 1);
+    const SoapySDR::RangeList b = autoTickRateRange(B2XX_MCR_RANGE, ratesAt61M, 61.44e6, 1);
+    CHECK(a.size() == 1 && b.size() == 1);
+    CHECK_NEAR(a.front().minimum(), b.front().minimum(), 1.0);
+    CHECK_NEAR(a.front().maximum(), b.front().maximum(), 1.0);
+}
+
+static void test_auto_tick_rate_range_two_channels_halves_max()
+{
+    const uhd::meta_range_t ratesAt16M(31250.0, 16e6, 0.0);
+    const SoapySDR::RangeList out = autoTickRateRange(B2XX_MCR_RANGE, ratesAt16M, 16e6, 2);
+    CHECK(out.size() == 1);
+    CHECK_NEAR(out.front().maximum(), 30.72e6, 1.0);
+    CHECK(out.front().minimum() > 30e3);
+    CHECK(out.front().minimum() <= 31.25e3);
+}
+
+static void test_auto_tick_rate_range_degenerate_inputs_fall_back()
+{
+    const uhd::meta_range_t zeroStart(0.0, 16e6, 0.0);
+    const SoapySDR::RangeList out = autoTickRateRange(B2XX_MCR_RANGE, zeroStart, 16e6, 1);
+    CHECK(out.size() == 1);
+    CHECK_NEAR(out.front().maximum(), 16e6, 1.0);
+
+    const uhd::meta_range_t ratesAt16M(31250.0, 16e6, 0.0);
+    const SoapySDR::RangeList noChans = autoTickRateRange(B2XX_MCR_RANGE, ratesAt16M, 16e6, 0);
+    CHECK(noChans.size() == 1);
+    CHECK_NEAR(noChans.front().maximum(), 16e6, 1.0);
+}
+
 int main()
 {
+    test_auto_tick_rate_range_single_channel();
+    test_auto_tick_rate_range_degenerate_inputs_fall_back();
+    test_auto_tick_rate_range_independent_of_current_mcr();
+    test_auto_tick_rate_range_two_channels_halves_max();
     test_dict_kwargs_round_trip();
     test_dict_kwargs_empty();
     test_meta_range_to_range_list_single();
