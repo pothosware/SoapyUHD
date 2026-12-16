@@ -18,6 +18,8 @@
 #include <uhd/version.hpp>
 #include <cctype>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 
 /***********************************************************************
  * Stream wrapper
@@ -232,6 +234,12 @@ public:
 
     SoapySDR::Stream *setupStream(const int dir, const std::string &format, const std::vector<size_t> &channels, const SoapySDR::Kwargs &args)
     {
+        if (dir != SOAPY_SDR_TX and dir != SOAPY_SDR_RX)
+        {
+            throw std::invalid_argument("SoapyUHDDevice::setupStream(direction="+std::to_string(dir)+") "
+                "direction must be SOAPY_SDR_TX or SOAPY_SDR_RX");
+        }
+
         std::string hostFormat;
         for(const char ch : format)
         {
@@ -249,7 +257,7 @@ public:
         if (args.count("WIRE") != 0) stream_args.otw_format = args.at("WIRE");
 
         //create streamers
-        SoapyUHDStream *stream = new SoapyUHDStream();
+        std::unique_ptr<SoapyUHDStream> stream(new SoapyUHDStream());
         if (dir == SOAPY_SDR_TX)
         {
             stream->tx = _dev->get_tx_stream(stream_args);
@@ -260,7 +268,7 @@ public:
             stream->rx = _dev->get_rx_stream(stream_args);
             stream->num_channels = stream->rx->get_num_channels();
         }
-        return reinterpret_cast<SoapySDR::Stream *>(stream);
+        return reinterpret_cast<SoapySDR::Stream *>(stream.release());
     }
 
     void closeStream(SoapySDR::Stream *handle)
@@ -318,6 +326,7 @@ public:
     {
         SoapyUHDStream *streamObj = reinterpret_cast<SoapyUHDStream *>(handle);
         uhd::rx_streamer::sptr &stream = streamObj->rx;
+        if (not stream) return SOAPY_SDR_NOT_SUPPORTED; //not an RX stream
 
         //receive into buffers and metadata
         uhd::rx_metadata_t md;
@@ -347,6 +356,7 @@ public:
     {
         SoapyUHDStream *streamObj = reinterpret_cast<SoapyUHDStream *>(handle);
         uhd::tx_streamer::sptr &stream = streamObj->tx;
+        if (not stream) return SOAPY_SDR_NOT_SUPPORTED; //not a TX stream
 
         //load metadata
         uhd::tx_metadata_t md;
