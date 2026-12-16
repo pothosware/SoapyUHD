@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <thread>
 
 //Report a positive gain step value for UHD's automatic distribution algorithm.
 //This prevents the gain group rounding algorithm from producing zero values.
@@ -39,8 +41,6 @@ class UHDSoapyDevice : public uhd::device
 {
 public:
     UHDSoapyDevice(const uhd::device_addr_t &args);
-
-    ~UHDSoapyDevice(void);
 
     uhd::rx_streamer::sptr get_rx_stream(const uhd::stream_args_t &args);
     uhd::tx_streamer::sptr get_tx_stream(const uhd::stream_args_t &args);
@@ -156,7 +156,7 @@ public:
     }
 
 private:
-    SoapySDR::Device *_device;
+    std::shared_ptr<SoapySDR::Device> _device;
     std::map<int, std::map<size_t, double>> _sampleRates;
 
     //stash streamers to implement old-style issue stream cmd and async message
@@ -173,12 +173,25 @@ static std::mutex &suMutexMaker(void)
     return m;
 }
 
-UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args)
+static void unmakeSoapyDevice(SoapySDR::Device *device)
 {
+    std::lock_guard<std::mutex> l(suMutexMaker());
+    SoapySDR::Device::unmake(device);
+}
+
+static std::shared_ptr<SoapySDR::Device> makeSoapyDevice(const uhd::device_addr_t &args)
+{
+    SoapySDR::Device *device = nullptr;
     {
         std::lock_guard<std::mutex> l(suMutexMaker());
-        _device = SoapySDR::Device::make(dictToKwargs(args));
+        device = SoapySDR::Device::make(dictToKwargs(args));
     }
+    return std::shared_ptr<SoapySDR::Device>(device, &unmakeSoapyDevice);
+}
+
+UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args):
+    _device(makeSoapyDevice(args))
+{
 
     //optional frontend map args
     if (args.has_key("rx_map")) _device->setFrontendMapping(SOAPY_SDR_RX, args.get("rx_map"));
@@ -261,12 +274,6 @@ UHDSoapyDevice::UHDSoapyDevice(const uhd::device_addr_t &args)
 
     //setup channel and frontend hooks
     this->setupChannelHooks();
-}
-
-UHDSoapyDevice::~UHDSoapyDevice(void)
-{
-    std::lock_guard<std::mutex> l(suMutexMaker());
-    SoapySDR::Device::unmake(_device);
 }
 
 void UHDSoapyDevice::setupChannelHooks()
@@ -708,7 +715,7 @@ private:
 uhd::rx_streamer::sptr UHDSoapyDevice::get_rx_stream(const uhd::stream_args_t &args)
 {
     size_t ch = 0; if (not args.channels.empty()) ch = args.channels.front();
-    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device, args, _sampleRates[SOAPY_SDR_RX][ch]));
+    uhd::rx_streamer::sptr stream(new UHDSoapyRxStream(_device.get(), args, _sampleRates[SOAPY_SDR_RX][ch]));
     for(const size_t ch : args.channels) _rx_streamers[ch] = stream;
     if (args.channels.empty()) _rx_streamers[0] = stream;
     return stream;
@@ -763,6 +770,12 @@ public:
         size_t total = 0;
         const long long timeNs(md.time_spec.to_ticks(1e9));
 
+        //a zero-length send with end of burst terminates the burst
+        if (nsamps_per_buff == 0 and md.end_of_burst)
+        {
+            this->send_end_of_burst(md, timeNs, timeout);
+        }
+
         while (total < nsamps_per_buff)
         {
             int flags = 0;
@@ -786,12 +799,32 @@ public:
         return total;
     }
 
+    void send_end_of_burst(const uhd::tx_metadata_t &md, const long long timeNs, const double timeout)
+    {
+        int flags = SOAPY_SDR_END_BURST;
+        if (md.has_time_spec) flags |= SOAPY_SDR_HAS_TIME;
+        std::fill(_offsetBuffs.begin(), _offsetBuffs.end(), nullptr);
+        int ret = _device->writeStream(_stream, &(_offsetBuffs[0]), 0, flags, timeNs, long(timeout*1e6));
+        if (ret < 0 and ret != SOAPY_SDR_TIMEOUT)
+        {
+            throw std::runtime_error("UHDSoapyTxStream::send() end of burst = " + std::to_string(ret));
+        }
+    }
+
     bool recv_async_msg(uhd::async_metadata_t &md, double timeout = 0.1) override
     {
         size_t chanMask = 0;
         int flags = 0;
         long long timeNs = 0;
         int ret = _device->readStreamStatus(_stream, chanMask, flags, timeNs, long(timeout*1e6));
+
+        //no status from this driver: behave like a timeout so polling callers don't spin
+        if (ret == SOAPY_SDR_NOT_SUPPORTED)
+        {
+            std::this_thread::sleep_for(std::chrono::duration<double>(timeout));
+            return false;
+        }
+        if (ret == SOAPY_SDR_TIMEOUT) return false;
 
         //save the first channel found in the mask
         md.channel = 0;
@@ -806,35 +839,25 @@ public:
         md.has_time_spec = (flags & SOAPY_SDR_HAS_TIME) != 0;
         md.time_spec = uhd::time_spec_t::from_ticks(timeNs, 1e9);
 
-        //check flags
-        if ((flags & SOAPY_SDR_END_BURST) != 0)
-        {
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_BURST_ACK;
-        }
+        md.event_code = async_event_code(ret, flags);
+        return true;
+    }
 
-        //set event code based on ret
+    static uhd::async_metadata_t::event_code_t async_event_code(const int ret, const int flags)
+    {
         switch (ret)
         {
-        case SOAPY_SDR_TIMEOUT: return false;
-
-        case SOAPY_SDR_STREAM_ERROR:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR;
-            break;
-
-        case SOAPY_SDR_NOT_SUPPORTED:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_USER_PAYLOAD;
-            break;
-
-        case SOAPY_SDR_TIME_ERROR:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_TIME_ERROR;
-            break;
-
-        case SOAPY_SDR_UNDERFLOW:
-            md.event_code = uhd::async_metadata_t::EVENT_CODE_UNDERFLOW;
-            break;
+        case SOAPY_SDR_UNDERFLOW: return uhd::async_metadata_t::EVENT_CODE_UNDERFLOW;
+        case SOAPY_SDR_TIME_ERROR: return uhd::async_metadata_t::EVENT_CODE_TIME_ERROR;
         }
-
-        return true;
+        //stream error, corruption, and any other failure
+        if (ret < 0) return uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR;
+        if ((flags & SOAPY_SDR_END_BURST) != 0) return uhd::async_metadata_t::EVENT_CODE_BURST_ACK;
+#if UHD_VERSION >= 4090000
+        return uhd::async_metadata_t::EVENT_CODE_OK;
+#else
+        return uhd::async_metadata_t::EVENT_CODE_USER_PAYLOAD;
+#endif
     }
 
     #if UHD_VERSION >= 4080000
@@ -863,7 +886,7 @@ private:
 
 uhd::tx_streamer::sptr UHDSoapyDevice::get_tx_stream(const uhd::stream_args_t &args)
 {
-    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device, args));
+    uhd::tx_streamer::sptr stream(new UHDSoapyTxStream(_device.get(), args));
     for(const size_t ch : args.channels) _tx_streamers[ch] = stream;
     if (args.channels.empty()) _tx_streamers[0] = stream;
     return stream;

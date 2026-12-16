@@ -18,6 +18,7 @@
 #include <uhd/version.hpp>
 #include <cctype>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 /***********************************************************************
@@ -233,6 +234,12 @@ public:
 
     SoapySDR::Stream *setupStream(const int dir, const std::string &format, const std::vector<size_t> &channels, const SoapySDR::Kwargs &args)
     {
+        if (dir != SOAPY_SDR_TX and dir != SOAPY_SDR_RX)
+        {
+            throw std::invalid_argument("SoapyUHDDevice::setupStream(direction="+std::to_string(dir)+") "
+                "direction must be SOAPY_SDR_TX or SOAPY_SDR_RX");
+        }
+
         std::string hostFormat;
         for(const char ch : format)
         {
@@ -250,7 +257,7 @@ public:
         if (args.count("WIRE") != 0) stream_args.otw_format = args.at("WIRE");
 
         //create streamers
-        SoapyUHDStream *stream = new SoapyUHDStream();
+        std::unique_ptr<SoapyUHDStream> stream(new SoapyUHDStream());
         if (dir == SOAPY_SDR_TX)
         {
             stream->tx = _dev->get_tx_stream(stream_args);
@@ -261,7 +268,7 @@ public:
             stream->rx = _dev->get_rx_stream(stream_args);
             stream->num_channels = stream->rx->get_num_channels();
         }
-        return reinterpret_cast<SoapySDR::Stream *>(stream);
+        return reinterpret_cast<SoapySDR::Stream *>(stream.release());
     }
 
     void closeStream(SoapySDR::Stream *handle)
@@ -319,6 +326,7 @@ public:
     {
         SoapyUHDStream *streamObj = reinterpret_cast<SoapyUHDStream *>(handle);
         uhd::rx_streamer::sptr &stream = streamObj->rx;
+        if (not stream) return SOAPY_SDR_NOT_SUPPORTED; //not an RX stream
 
         //receive into buffers and metadata
         uhd::rx_metadata_t md;
@@ -348,6 +356,7 @@ public:
     {
         SoapyUHDStream *streamObj = reinterpret_cast<SoapyUHDStream *>(handle);
         uhd::tx_streamer::sptr &stream = streamObj->tx;
+        if (not stream) return SOAPY_SDR_NOT_SUPPORTED; //not a TX stream
 
         //load metadata
         uhd::tx_metadata_t md;
@@ -360,8 +369,8 @@ public:
         int ret = stream->send(stream_buffs, numElems, md, timeoutUs/1e6);
 
         flags = 0;
-        //consider a return of 0 to be a complete timeout
-        if (ret == 0) return SOAPY_SDR_TIMEOUT;
+        //a return of 0 is a timeout, unless nothing was asked for (end of burst only)
+        if (ret == 0 and numElems != 0) return SOAPY_SDR_TIMEOUT;
         return ret;
     }
 
@@ -806,9 +815,18 @@ public:
 
     SoapySDR::RangeList getSampleRateRange(const int dir, const size_t channel) const
     {
-        if (dir == SOAPY_SDR_TX) return metaRangeToRangeList(_dev->get_tx_rates(channel));
-        if (dir == SOAPY_SDR_RX) return metaRangeToRangeList(_dev->get_rx_rates(channel));
-        return SoapySDR::Device::getSampleRateRange(dir, channel);
+        if (dir != SOAPY_SDR_TX and dir != SOAPY_SDR_RX)
+        {
+            return SoapySDR::Device::getSampleRateRange(dir, channel);
+        }
+        const bool isTx = (dir == SOAPY_SDR_TX);
+        const uhd::meta_range_t dspRates =
+            isTx ? _dev->get_tx_rates(channel) : _dev->get_rx_rates(channel);
+        if (not this->_isAutoTickRate()) return metaRangeToRangeList(dspRates);
+
+        const size_t numChans = isTx ? _dev->get_tx_num_channels() : _dev->get_rx_num_channels();
+        return autoTickRateRange(
+            _dev->get_master_clock_rate_range(), dspRates, _dev->get_master_clock_rate(), numChans);
     }
 
     void setBandwidth(const int dir, const size_t channel, const double bw)
@@ -958,16 +976,18 @@ public:
      ******************************************************************/
 
     /*!
-     * Helpful markup to set the ATRs and CTRL from the writeGPIO API.
+     * Helpful markup to access the ATRs and CTRL from the GPIO API.
      * dev->writeGPIO("BANKFOO:ATR_TX", 0xffff);
+     * dev->readGPIO("BANKFOO:ATR_TX");
+     * Without an attribute, defaultAttr is used.
      */
-    void __splitBankName(const std::string &name, std::string &bank, std::string &attr)
+    static void __splitBankName(const std::string &name, const std::string &defaultAttr, std::string &bank, std::string &attr)
     {
         const size_t sepPos = name.find(':');
         if (sepPos == std::string::npos)
         {
             bank = name;
-            attr = "OUT";
+            attr = defaultAttr;
             return;
         }
         bank = name.substr(0, sepPos);
@@ -981,19 +1001,20 @@ public:
 
     void writeGPIO(const std::string &name, const unsigned value)
     {
-        std::string bank, attr; __splitBankName(name, bank, attr);
+        std::string bank, attr; __splitBankName(name, "OUT", bank, attr);
         _dev->set_gpio_attr(bank, attr, value);
     }
 
     void writeGPIO(const std::string &name, const unsigned value, const unsigned mask)
     {
-        std::string bank, attr; __splitBankName(name, bank, attr);
+        std::string bank, attr; __splitBankName(name, "OUT", bank, attr);
         _dev->set_gpio_attr(bank, attr, value, mask);
     }
 
-    unsigned readGPIO(const std::string &bank) const
+    unsigned readGPIO(const std::string &name) const
     {
-        return _dev->get_gpio_attr(bank, "READBACK");
+        std::string bank, attr; __splitBankName(name, "READBACK", bank, attr);
+        return _dev->get_gpio_attr(bank, attr);
     }
 
     void writeGPIODir(const std::string &bank, const unsigned dir)
@@ -1065,6 +1086,14 @@ public:
     }
 
 private:
+
+    //true when the device re-picks its master clock for each requested rate (B2xx)
+    bool _isAutoTickRate(void) const
+    {
+        const std::string path = "/mboards/0/auto_tick_rate";
+        uhd::property_tree::sptr tree = _get_tree();
+        return tree->exists(path) and tree->access<bool>(path).get();
+    }
 
     uhd::property_tree::sptr _get_tree(void) const
     {
