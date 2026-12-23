@@ -1,3 +1,9 @@
+soapyuhd (0.4.3-1) unstable; urgency=low
+
+  * Release 0.4.3 (2026-12-23)
+
+ -- Christian W. Zuckschwerdt <zany@triq.net>  Wed, 23 Dec 2026 10:00:00 -0000
+
 soapyuhd (0.4.2-1) unstable; urgency=low
 
   * Release 0.4.2 (2026-10-10)

@@ -1,3 +1,27 @@
+Release 0.4.3 (2026-12-23)
+==========================
+
+- UHDSoapyDevice: stop interpolating RX time after samples are dropped (#96)
+- UHDSoapyDevice: keep the Soapy device alive while streamers exist (#84)
+- UHDSoapyDevice: apply the recv() timeout to the whole call (#95)
+- UHDSoapyDevice: find a TX streamer on any channel for recv_async_msg() (#94)
+- Stop log messages bouncing between SoapySDR and UHD (#93)
+- Use size_t shifts for stream status channel masks (#92)
+- SoapyUHDDevice: reject malformed RF/BB/OFFSET tuning args (#90)
+- SoapyUHDDevice: don't require a "type" argument (#91)
+- SoapyUHDDevice: accept "BANK:ATTR" names in readGPIO() (#89)
+- SoapyUHDDevice: validate stream direction and handle setup errors (#88)
+- UHDSoapyDevice: stop recv_async_msg() from spinning without stream status (#86)
+- SoapyUHDDevice: don't report zero-length end-of-burst writes as timeouts (#87)
+- UHDSoapyDevice: forward zero-length end-of-burst sends to the driver (#85)
+- Report full sample-rate range under B2xx auto tick rate (#80)
+- UHDSoapyDevice: release the Soapy device if construction fails (#83)
+- tests: add fake Soapy driver harness for UHDSoapyDevice
+- Replace Boost with C++ standard library (#74)
+- Use the non-deprecated UHD logger record on UHD 4.11 (#82)
+- Update Github Action
+- Use EVENT_CODE_OK on UHD 4.9 (#81)
+
 Release 0.4.2 (2026-10-10)
 ==========================
 
